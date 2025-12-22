@@ -1,266 +1,231 @@
+// YYO Agent AI - OpenAI Provider
+// مقدم خدمة OpenAI للذكاء الاصطناعي
+
+import { AIProviderType, AIMessageRole } from '@prisma/client'
+import { AIProvider, AIMessage, AIResponse } from '../gateway'
 import OpenAI from 'openai'
-import { AIServiceInterface } from '../router'
 
-export class OpenAIService implements AIServiceInterface {
+export class OpenAIProvider implements AIProvider {
+  name = 'OpenAI'
+  type = AIProviderType.OPENAI
   private client: OpenAI
+  private config: {
+    apiKey: string
+    model: string
+    temperature: number
+    maxTokens: number
+    timeout: number
+  }
 
-  constructor() {
+  constructor(config: {
+    apiKey: string
+    model?: string
+    temperature?: number
+    maxTokens?: number
+    timeout?: number
+  }) {
+    this.config = {
+      model: 'gpt-4-turbo-preview',
+      temperature: 0.7,
+      maxTokens: 4096,
+      timeout: 30000,
+      ...config
+    }
+
     this.client = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
+      apiKey: this.config.apiKey,
+      timeout: this.config.timeout
     })
   }
 
-  async generateText(prompt: string, options?: {
-    model?: string
-    maxTokens?: number
-    temperature?: number
-    systemPrompt?: string
-  }): Promise<string> {
+  async isAvailable(): Promise<boolean> {
     try {
-      const messages: any[] = []
-      
-      if (options?.systemPrompt) {
-        messages.push({
+      await this.client.models.list()
+      return true
+    } catch (error) {
+      console.error('OpenAI provider not available:', error)
+      return false
+    }
+  }
+
+  async generateResponse(
+    messages: AIMessage[],
+    options?: {
+      context?: string
+      departmentId?: string
+      userId?: string
+      stream?: boolean
+    }
+  ): Promise<AIResponse> {
+    const startTime = Date.now()
+
+    try {
+      // Convert messages to OpenAI format
+      const openaiMessages = messages.map(msg => ({
+        role: this.convertRole(msg.role),
+        content: msg.content
+      }))
+
+      // Add system context if provided
+      if (options?.context) {
+        openaiMessages.unshift({
           role: 'system',
-          content: options.systemPrompt
+          content: `Context: ${options.context}. Please respond in Arabic and English as appropriate for the user's query.`
         })
       }
-      
-      messages.push({
-        role: 'user',
-        content: prompt
+
+      const completion = await this.client.chat.completions.create({
+        model: this.config.model,
+        messages: openaiMessages as any,
+        temperature: this.config.temperature,
+        max_tokens: this.config.maxTokens,
+        stream: false
       })
 
-      const response = await this.client.chat.completions.create({
-        model: options?.model || 'gpt-4-turbo-preview',
-        messages,
-        max_tokens: options?.maxTokens || 1000,
-        temperature: options?.temperature || 0.7,
-      })
-
-      return response.choices[0]?.message?.content || ''
-    } catch (error) {
-      console.error('OpenAI generateText error:', error)
-      throw new Error('فشل في توليد النص باستخدام OpenAI')
-    }
-  }
-
-  async analyzeText(text: string, type: 'sentiment' | 'summary' | 'keywords'): Promise<any> {
-    try {
-      let prompt = ''
-      let systemPrompt = ''
-
-      switch (type) {
-        case 'sentiment':
-          systemPrompt = 'أنت محلل مشاعر خبير. قم بتحليل المشاعر في النص المعطى وأعطِ النتيجة بصيغة JSON.'
-          prompt = `حلل المشاعر في النص التالي وأعطِ النتيجة بالتفصيل:
-
-النص: "${text}"
-
-أعطِ النتيجة بصيغة JSON تحتوي على:
-- sentiment: (positive/negative/neutral)
-- confidence: (0-1)
-- emotions: مصفوفة من المشاعر المكتشفة
-- summary: ملخص قصير للتحليل`
-          break
-
-        case 'summary':
-          systemPrompt = 'أنت خبير في تلخيص النصوص. قم بإنشاء ملخص مفيد ومختصر للنص المعطى.'
-          prompt = `لخص النص التالي بشكل مفيد ومختصر:
-
-"${text}"
-
-الملخص:`
-          break
-
-        case 'keywords':
-          systemPrompt = 'أنت خبير في استخراج الكلمات المفتاحية. استخرج أهم الكلمات والمفاهيم من النص.'
-          prompt = `استخرج الكلمات المفتاحية الأكثر أهمية من النص التالي:
-
-"${text}"
-
-أعطِ النتيجة بصيغة JSON تحتوي على:
-- keywords: مصفوفة من الكلمات المفتاحية
-- topics: المواضيع الرئيسية
-- entities: الكيانات المذكورة (أشخاص، أماكن، منظمات)`
-          break
-      }
-
-      const response = await this.client.chat.completions.create({
-        model: 'gpt-4-turbo-preview',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: prompt }
-        ],
-        max_tokens: 500,
-        temperature: 0.3,
-      })
-
-      const result = response.choices[0]?.message?.content || ''
-      
-      // Try to parse as JSON for structured responses
-      if (type === 'sentiment' || type === 'keywords') {
-        try {
-          return JSON.parse(result)
-        } catch {
-          return { raw: result }
-        }
-      }
-
-      return result
-    } catch (error) {
-      console.error('OpenAI analyzeText error:', error)
-      throw new Error('فشل في تحليل النص باستخدام OpenAI')
-    }
-  }
-
-  async translateText(text: string, from: string, to: string): Promise<string> {
-    try {
-      const languageNames: Record<string, string> = {
-        'ar': 'العربية',
-        'en': 'الإنجليزية',
-        'fr': 'الفرنسية',
-        'es': 'الإسبانية',
-        'de': 'الألمانية',
-        'auto': 'تلقائي'
-      }
-
-      const fromLang = languageNames[from] || from
-      const toLang = languageNames[to] || to
-
-      const prompt = `ترجم النص التالي من ${fromLang} إلى ${toLang}:
-
-"${text}"
-
-الترجمة:`
-
-      const response = await this.client.chat.completions.create({
-        model: 'gpt-4-turbo-preview',
-        messages: [
-          {
-            role: 'system',
-            content: 'أنت مترجم محترف. قم بترجمة النصوص بدقة مع الحفاظ على المعنى والسياق.'
-          },
-          { role: 'user', content: prompt }
-        ],
-        max_tokens: Math.max(text.length * 2, 100),
-        temperature: 0.3,
-      })
-
-      return response.choices[0]?.message?.content?.trim() || ''
-    } catch (error) {
-      console.error('OpenAI translateText error:', error)
-      throw new Error('فشل في ترجمة النص باستخدام OpenAI')
-    }
-  }
-
-  async analyzeDocument(document: any): Promise<any> {
-    try {
-      // For document analysis, we'll extract text and analyze it
-      const documentText = document.text || document.content || JSON.stringify(document)
-      
-      const prompt = `حلل المستند التالي وأعطِ تحليلاً شاملاً:
-
-المستند:
-"${documentText}"
-
-أعطِ التحليل بصيغة JSON يحتوي على:
-- type: نوع المستند
-- summary: ملخص المحتوى
-- key_points: النقاط الرئيسية
-- sentiment: تحليل المشاعر العام
-- topics: المواضيع المطروحة
-- recommendations: توصيات أو إجراءات مقترحة`
-
-      const response = await this.client.chat.completions.create({
-        model: 'gpt-4-turbo-preview',
-        messages: [
-          {
-            role: 'system',
-            content: 'أنت محلل مستندات خبير. قم بتحليل المستندات وتقديم رؤى مفيدة.'
-          },
-          { role: 'user', content: prompt }
-        ],
-        max_tokens: 1000,
-        temperature: 0.3,
-      })
-
-      const result = response.choices[0]?.message?.content || ''
-      
-      try {
-        return JSON.parse(result)
-      } catch {
-        return { analysis: result }
-      }
-    } catch (error) {
-      console.error('OpenAI analyzeDocument error:', error)
-      throw new Error('فشل في تحليل المستند باستخدام OpenAI')
-    }
-  }
-
-  async generateCode(description: string, language: string): Promise<string> {
-    try {
-      const prompt = `اكتب كود ${language} للمتطلب التالي:
-
-المتطلب: ${description}
-
-الكود:`
-
-      const response = await this.client.chat.completions.create({
-        model: 'gpt-4-turbo-preview',
-        messages: [
-          {
-            role: 'system',
-            content: `أنت مطور برمجيات خبير في ${language}. اكتب كود نظيف وموثق وقابل للصيانة.`
-          },
-          { role: 'user', content: prompt }
-        ],
-        max_tokens: 2000,
-        temperature: 0.2,
-      })
-
-      return response.choices[0]?.message?.content || ''
-    } catch (error) {
-      console.error('OpenAI generateCode error:', error)
-      throw new Error('فشل في توليد الكود باستخدام OpenAI')
-    }
-  }
-
-  async analyzeImage(image: any): Promise<any> {
-    try {
-      // OpenAI Vision API
-      const response = await this.client.chat.completions.create({
-        model: 'gpt-4-vision-preview',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: 'حلل هذه الصورة وأعطِ وصفاً تفصيلياً لمحتواها، بما في ذلك العناصر المرئية والنص إن وجد.'
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: image.url || image.data,
-                  detail: 'high'
-                }
-              }
-            ]
-          }
-        ],
-        max_tokens: 1000,
-        temperature: 0.3,
-      })
+      const processingTime = Date.now() - startTime
+      const tokens = completion.usage?.total_tokens || 0
+      const cost = this.calculateCost(tokens)
 
       return {
-        description: response.choices[0]?.message?.content || '',
-        model: 'gpt-4-vision-preview'
+        content: completion.choices[0]?.message?.content || '',
+        tokens,
+        cost,
+        processingTime,
+        provider: this.name,
+        model: this.config.model,
+        metadata: {
+          finishReason: completion.choices[0]?.finish_reason,
+          usage: completion.usage,
+          departmentId: options?.departmentId,
+          userId: options?.userId
+        }
       }
     } catch (error) {
-      console.error('OpenAI analyzeImage error:', error)
-      throw new Error('فشل في تحليل الصورة باستخدام OpenAI')
+      throw new Error(`OpenAI API error: ${error instanceof Error ? error.message : 'Unknown error'}`)
     }
+  }
+
+  estimateCost(messages: AIMessage[]): number {
+    // Rough estimation: ~4 characters per token
+    const totalChars = messages.reduce((sum, msg) => sum + msg.content.length, 0)
+    const estimatedTokens = Math.ceil(totalChars / 4)
+    return this.calculateCost(estimatedTokens)
+  }
+
+  getModels(): string[] {
+    return [
+      'gpt-4-turbo-preview',
+      'gpt-4',
+      'gpt-3.5-turbo',
+      'gpt-3.5-turbo-16k'
+    ]
+  }
+
+  private convertRole(role: AIMessageRole): 'system' | 'user' | 'assistant' {
+    switch (role) {
+      case AIMessageRole.SYSTEM:
+        return 'system'
+      case AIMessageRole.USER:
+        return 'user'
+      case AIMessageRole.ASSISTANT:
+        return 'assistant'
+      default:
+        return 'user'
+    }
+  }
+
+  private calculateCost(tokens: number): number {
+    // GPT-4 pricing: $0.03 per 1K input tokens, $0.06 per 1K output tokens
+    // Simplified calculation assuming 50/50 split
+    const inputCost = (tokens * 0.5) * (0.03 / 1000)
+    const outputCost = (tokens * 0.5) * (0.06 / 1000)
+    return inputCost + outputCost
+  }
+
+  // Specialized methods for different use cases
+  async generateAnalysis(
+    data: any,
+    query: string,
+    departmentId?: string
+  ): Promise<AIResponse> {
+    const messages: AIMessage[] = [
+      {
+        role: AIMessageRole.SYSTEM,
+        content: `You are an expert data analyst. Analyze the provided data and answer questions about it in both Arabic and English. Provide insights, trends, and actionable recommendations.`
+      },
+      {
+        role: AIMessageRole.USER,
+        content: `Data: ${JSON.stringify(data, null, 2)}\n\nAnalysis Request: ${query}`
+      }
+    ]
+
+    return this.generateResponse(messages, {
+      context: 'data_analysis',
+      departmentId
+    })
+  }
+
+  async generateWorkflowSuggestion(
+    taskDescription: string,
+    departmentType: string
+  ): Promise<AIResponse> {
+    const messages: AIMessage[] = [
+      {
+        role: AIMessageRole.SYSTEM,
+        content: `You are a workflow optimization expert. Create efficient workflows for business tasks. Respond in Arabic and English.`
+      },
+      {
+        role: AIMessageRole.USER,
+        content: `Task: ${taskDescription}\nDepartment: ${departmentType}\n\nSuggest an optimal workflow with clear steps, responsible roles, and estimated timeframes.`
+      }
+    ]
+
+    return this.generateResponse(messages, {
+      context: 'workflow_optimization'
+    })
+  }
+
+  async generateReport(
+    reportType: string,
+    data: any,
+    parameters: any
+  ): Promise<AIResponse> {
+    const messages: AIMessage[] = [
+      {
+        role: AIMessageRole.SYSTEM,
+        content: `You are a business intelligence expert. Generate comprehensive reports based on data. Use both Arabic and English as appropriate.`
+      },
+      {
+        role: AIMessageRole.USER,
+        content: `Report Type: ${reportType}\nData: ${JSON.stringify(data)}\nParameters: ${JSON.stringify(parameters)}\n\nGenerate a detailed report with insights and recommendations.`
+      }
+    ]
+
+    return this.generateResponse(messages, {
+      context: 'report_generation'
+    })
+  }
+
+  async generateTaskSuggestions(
+    context: string,
+    departmentId: string,
+    userRole: string
+  ): Promise<AIResponse> {
+    const messages: AIMessage[] = [
+      {
+        role: AIMessageRole.SYSTEM,
+        content: `You are a productivity assistant. Suggest relevant tasks and priorities based on context and role. Respond in Arabic and English.`
+      },
+      {
+        role: AIMessageRole.USER,
+        content: `Context: ${context}\nDepartment: ${departmentId}\nRole: ${userRole}\n\nSuggest 5-10 relevant tasks with priorities and estimated completion times.`
+      }
+    ]
+
+    return this.generateResponse(messages, {
+      context: 'task_suggestions',
+      departmentId
+    })
   }
 }
 
