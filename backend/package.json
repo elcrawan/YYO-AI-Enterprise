@@ -55,7 +55,7 @@
     "redis": "^4.6.10",
     "@elastic/elasticsearch": "^8.11.0",
     "socket.io": "^4.7.4",
-    "nodemailer": "^7.0.10",
+    "nodemailer": "^8.0.4",
     "twilio": "^4.19.0",
     "aws-sdk": "^2.1498.0",
     "openai": "^4.20.1",
